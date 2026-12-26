@@ -1,0 +1,89 @@
+diff -urN a/sound/soc/rockchip/rockchip_i2s_tdm.c b/sound/soc/rockchip/rockchip_i2s_tdm.c
+--- a/sound/soc/rockchip/rockchip_i2s_tdm.c	2026-11-02 22:39:04.042790702 +0100
++++ b/sound/soc/rockchip/rockchip_i2s_tdm.c	2026-11-02 22:39:31.951434447 +0100
+@@ -181,6 +181,10 @@
+     
+     /* DSD sample swap to eliminate purple noise */
+     bool dsd_sample_swap;
++
++    /* Cached bounce buffer for the DSD 16-bit rotate: the rotate is done in
++     * cached memory so the uncached DMA area is never read back. */
++    void *dsd_swap_bounce;
+     
+     /* Channel swap controls */
+     bool pcm_channel_swap;     /* PCM: LRCK inversion */
+@@ -2087,6 +2091,10 @@
+ };
+ #define ROCKCHIP_I2S_TDM_VOLUME_MIN_DB -120
+ #define ROCKCHIP_I2S_TDM_Q31_ONE 2147483647U
++
++/* Size of the cached bounce buffer used to rotate DSD words before they are
++ * written to the uncached DMA area. Must be a multiple of 4. */
++#define ROCKCHIP_I2S_TDM_DSD_BOUNCE_BYTES 16384
+ #define ROCKCHIP_I2S_TDM_GAIN_50DB_Q31 6790940U
+ /* Volume-change polish: a short glide on queued-PCM rebuilds removes the
+  * gain step (zipper clicks); coalescing caps the rebuild rate during fast
+@@ -2857,6 +2865,49 @@
+     }
+     
+     if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
++        u32 fmt = substream->runtime->format;
++        bool dsd_fmt32 = (fmt == SNDRV_PCM_FORMAT_DSD_U32_LE ||
++                          fmt == SNDRV_PCM_FORMAT_DSD_U32_BE);
++        bool dsd_rotate = i2s_tdm->dsd_sample_swap && i2s_tdm->dsd_mode_active &&
++                          dsd_fmt32 && bytes >= 4 && (bytes % 4) == 0;
++        bool dsd_muting = (i2s_tdm->mute || i2s_tdm->auto_mute_active) &&
++                          i2s_tdm->dsd_mode_active &&
++                          (dsd_fmt32 || fmt == SNDRV_PCM_FORMAT_DSD_U16_LE) &&
++                          bytes >= 4;
++
++        /* DSD 16-bit rotate without an uncached read-modify-write: copy the
++         * user data into a small cached bounce buffer, rotate it there, then
++         * write the DMA area once with plain stores. The bytes that reach the
++         * DMA area are identical to the in-place rotate further below. */
++        if (dsd_rotate && !dsd_muting && i2s_tdm->dsd_swap_bounce) {
++            size_t done = 0;
++
++            while (done < bytes) {
++                size_t chunk = bytes - done;
++                uint32_t *w;
++                size_t n, i;
++
++                if (chunk > (size_t)ROCKCHIP_I2S_TDM_DSD_BOUNCE_BYTES)
++                    chunk = ROCKCHIP_I2S_TDM_DSD_BOUNCE_BYTES;
++
++                if (copy_from_user(i2s_tdm->dsd_swap_bounce,
++                                   (uint8_t __user *)buf + done, chunk))
++                    return -EFAULT;
++
++                w = (uint32_t *)i2s_tdm->dsd_swap_bounce;
++                n = chunk / 4;
++                for (i = 0; i < n; i++)
++                    w[i] = ((w[i] & 0xFFFF0000) >> 16) |
++                           ((w[i] & 0x0000FFFF) << 16);
++
++                memcpy((uint8_t *)dma_area + done,
++                       i2s_tdm->dsd_swap_bounce, chunk);
++                done += chunk;
++            }
++
++            goto skip_dsd_processing;
++        }
++
+         /* PLAYBACK: copy raw samples only. The gain is applied once in
+          * rockchip_i2s_tdm_pcm_ack() (shared by writei and mmap paths), which
+          * also refreshes the shadow ring; doing both here doubled attenuation. */
+@@ -4100,6 +4151,13 @@
+     
+     /* Initialize DSD sample swap to eliminate purple noise */
+     i2s_tdm->dsd_sample_swap = true;  /* Enabled by default */
++
++    /* Bounce buffer used by the DSD rotate fast path (must be multiple of 4) */
++    i2s_tdm->dsd_swap_bounce = devm_kzalloc(&pdev->dev,
++                                            ROCKCHIP_I2S_TDM_DSD_BOUNCE_BYTES,
++                                            GFP_KERNEL);
++    if (!i2s_tdm->dsd_swap_bounce)
++        dev_warn(&pdev->dev, "DSD bounce buffer allocation failed, falling back to in-place rotate\n");
+     
+     /* Initialize Channel swap controls */
+     i2s_tdm->pcm_channel_swap = false;   /* PCM channel swap disabled by default */

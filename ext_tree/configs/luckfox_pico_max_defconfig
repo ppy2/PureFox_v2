@@ -449,7 +449,7 @@ BR2_LINUX_KERNEL_CUSTOM_TARBALL=y
 # BR2_LINUX_KERNEL_CUSTOM_SVN is not set
 BR2_LINUX_KERNEL_CUSTOM_TARBALL_LOCATION="https://github.com/armbian/linux-rockchip/archive/82c6b3ef1c935064d4aa87f698412fdc37a4435f.tar.gz"
 BR2_LINUX_KERNEL_VERSION="custom"
-BR2_LINUX_KERNEL_PATCH="../ext_tree/patches/linux_rv1106.patch"
+BR2_LINUX_KERNEL_PATCH="../ext_tree/patches/linux_rv1106.patch ../ext_tree/patches/linux_rv1106_dsd_swap_bounce.patch"
 # BR2_LINUX_KERNEL_USE_DEFCONFIG is not set
 # BR2_LINUX_KERNEL_USE_ARCH_DEFAULT_CONFIG is not set
 BR2_LINUX_KERNEL_USE_CUSTOM_CONFIG=y
